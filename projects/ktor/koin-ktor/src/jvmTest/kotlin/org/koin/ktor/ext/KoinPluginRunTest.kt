@@ -27,9 +27,11 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -39,6 +41,7 @@ import org.junit.Test
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.core.logger.Level
+import org.koin.core.scope.Scope
 import org.koin.dsl.module
 import org.koin.ktor.plugin.Koin
 import org.koin.ktor.plugin.scope
@@ -79,6 +82,37 @@ class KoinPluginRunTest {
                 "scope ids should be 'request_<number>'",
             )
         }
+    }
+
+    @Test
+    fun `request scope is closed when the call is cancelled`() = testApplication {
+        lateinit var capturedScope: Scope
+        val started = CompletableDeferred<Unit>()
+        application {
+            install(Koin) {
+                modules(module { })
+            }
+            routing {
+                get("hang") {
+                    capturedScope = call.scope
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+        }
+        val client = createClient { }
+        val request = async { runCatching { client.get("hang") } }
+        started.await()
+        request.cancel()
+        request.join()
+
+        // The completion handler runs asynchronously after cancellation.
+        var waited = 0
+        while (!capturedScope.closed && waited < 5_000) {
+            delay(50)
+            waited += 50
+        }
+        assertTrue(capturedScope.closed, "request scope should be closed after call cancellation")
     }
 
     @Test
